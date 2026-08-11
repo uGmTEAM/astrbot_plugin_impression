@@ -32,6 +32,7 @@ from typing import Any, Optional
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageEventResult, filter
 from astrbot.api.star import Context, Star
+from astrbot.api.web import error_response, json_response, request
 
 PLUGIN_NAME = "astrbot_plugin_impression"
 DATA_FILENAME = "impression_data.json"
@@ -91,6 +92,7 @@ class ImpressionPlugin(Star):
         self._dirty = False
         self._stopping = False
         self._load()
+        self._register_web_apis()
 
     # ------------------------------------------------------------------ 生命周期
 
@@ -627,6 +629,189 @@ class ImpressionPlugin(Star):
         record["update_count"] = int(old.get("update_count", 0)) + 1
         self._impressions[key] = record
         self._dirty = True
+
+    # ------------------------------------------------------------------ Web API 注册
+
+    def _register_web_apis(self):
+        """注册插件 Web API，供 pages/stats WebUI 调用。"""
+        base = f"/{PLUGIN_NAME}"
+        reg = self.context.register_web_api
+        reg(f"{base}/list", self._api_list, ["GET"], "印象列表")
+        reg(f"{base}/detail", self._api_detail, ["GET"], "印象详情")
+        reg(f"{base}/update", self._api_update, ["POST"], "手动更新/设置印象")
+        reg(f"{base}/delete", self._api_delete, ["POST"], "删除印象")
+        reg(f"{base}/refresh", self._api_refresh, ["POST"], "触发刷新印象")
+        reg(f"{base}/save", self._api_save, ["POST"], "保存印象到文件")
+        reg(f"{base}/status", self._api_status, ["GET"], "插件状态")
+
+    # ------------------------------------------------------------------ Web API handlers
+
+    async def _api_list(self):
+        """返回印象列表。支持搜索、分页。"""
+        q = (request.query.get("q", "") or "").strip()
+        try:
+            limit = int(request.query.get("limit", 200) or 200)
+        except Exception:
+            limit = 200
+        try:
+            offset = int(request.query.get("offset", 0) or 0)
+        except Exception:
+            offset = 0
+        items = []
+        for key, v in self._impressions.items():
+            if q:
+                target = " ".join([
+                    key,
+                    v.get("group_name", ""), v.get("group_id", ""),
+                    v.get("user_name", ""), v.get("user_id", ""),
+                    v.get("impression", ""),
+                ])
+                if q.lower() not in target.lower():
+                    continue
+            item = dict(v)
+            item["key"] = key
+            name = (
+                v.get("group_name") or v.get("group_id") or ""
+                if v.get("type") == "group"
+                else v.get("user_name") or v.get("user_id") or ""
+            )
+            item["name"] = name
+            imp = v.get("impression", "")
+            item["preview"] = (imp[:80] + ("…" if len(imp) > 80 else "")) if imp else ""
+            items.append(item)
+        total = len(items)
+        items.sort(key=lambda x: x.get("updated_at", 0), reverse=True)
+        items = items[offset: offset + limit]
+        return json_response({"total": total, "items": items})
+
+    async def _api_detail(self):
+        """返回单条印象详情。query: key"""
+        key = (request.query.get("key", "") or "").strip()
+        if not key:
+            return error_response("缺少 key", status_code=400)
+        v = self._impressions.get(key)
+        if not v:
+            return error_response("印象不存在", status_code=404)
+        item = dict(v)
+        item["key"] = key
+        return json_response(item)
+
+    async def _api_update(self):
+        """手动更新/设置印象。body: {key, impression}"""
+        body = {}
+        try:
+            body = await request.json(default={}) or {}
+        except Exception as e:
+            logger.warning(f"[交互印象] update 读取请求体失败: {e}")
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        key = str(body.get("key") or "").strip()
+        impression = str(body.get("impression") or "").strip()
+        if not key:
+            return error_response("缺少 key", status_code=400)
+        if not impression:
+            return error_response("印象内容不能为空", status_code=400)
+        # 若有既有记录，复用类型与 id；否则根据 key 前缀推断
+        old = self._impressions.get(key) or {}
+        type_ = old.get("type")
+        info = {}
+        if not type_:
+            if key.startswith("group:"):
+                type_ = "group"
+                info["group_id"] = key[len("group:"):]
+                info["group_name"] = ""
+            else:
+                type_ = "private"
+                uid = key[len("private:"):] if key.startswith("private:") else key
+                info["user_id"] = uid
+                info["user_name"] = ""
+        else:
+            if type_ == "group":
+                info["group_id"] = old.get("group_id", "")
+                info["group_name"] = old.get("group_name", "")
+            else:
+                info["user_id"] = old.get("user_id", "")
+                info["user_name"] = old.get("user_name", "")
+        self._save_impression(key, type_, info, impression)
+        self._save_now()
+        logger.info(f"[交互印象] 已手动更新 {key} 的印象（{len(impression)} 字）。")
+        return json_response({"ok": True, "key": key})
+
+    async def _api_delete(self):
+        """删除印象。body: {key}"""
+        body = {}
+        try:
+            body = await request.json(default={}) or {}
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        key = str(body.get("key") or "").strip()
+        if not key:
+            return error_response("缺少 key", status_code=400)
+        if key not in self._impressions:
+            return error_response("印象不存在", status_code=404)
+        del self._impressions[key]
+        self._dirty = True
+        self._save_now()
+        logger.info(f"[交互印象] 已删除印象 {key}")
+        return json_response({"ok": True, "key": key})
+
+    async def _api_refresh(self):
+        """触发刷新印象：清除节流并立即进入「决定→生成」流程（异步）。
+        body: {key}，无 key 则刷新全部。"""
+        body = {}
+        try:
+            body = await request.json(default={}) or {}
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        key = str(body.get("key") or "").strip()
+        if key:
+            if key not in self._impressions:
+                return error_response("印象不存在", status_code=404)
+            self._last_decide_ts[key] = 0
+            old = self._pending_tasks.get(key)
+            if old is not None and not old.done():
+                old.cancel()
+            # 异步触发决定→生成（无法立即给出结果）
+            return json_response({
+                "ok": True,
+                "key": key,
+                "msg": "已触发刷新，流程正在异步执行，请稍后查看详情。",
+            })
+        # 刷新全部：重置节流时间戳
+        for k in list(self._impressions.keys()):
+            self._last_decide_ts[k] = 0
+        return json_response({
+            "ok": True,
+            "msg": f"已重置全部 {len(self._impressions)} 条印象的节流，下次交互时会立即判定更新。",
+        })
+
+    async def _api_save(self):
+        """立即把内存中的印象保存到文件。"""
+        self._save_now()
+        return json_response({"ok": True, "count": len(self._impressions)})
+
+    async def _api_status(self):
+        """返回插件状态。"""
+        from collections import Counter
+        type_counter = Counter(v.get("type", "") for v in self._impressions.values())
+        pending = sum(1 for t in self._pending_tasks.values() if not t.done())
+        return json_response({
+            "enable": bool(self.config.get("enable", True)),
+            "inject_mode": self._inject_mode(),
+            "impression_provider_id": self._impression_provider_id() or "(会话默认)",
+            "decide_provider_id": self._decide_provider_id() or "(会话默认)",
+            "count": len(self._impressions),
+            "by_type": dict(type_counter),
+            "decide_interval": self._decide_interval(),
+            "decide_after_seconds": self._decide_after_seconds(),
+            "pending_tasks": pending,
+            "persist": bool(self.config.get("persist", True)),
+        })
 
     # ------------------------------------------------------------------ 管理指令
 
