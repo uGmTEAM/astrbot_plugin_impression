@@ -97,7 +97,7 @@ class ImpressionPlugin(Star):
     # ------------------------------------------------------------------ 生命周期
 
     @filter.on_astrbot_loaded()
-    async def _on_loaded(self):
+    async def _on_loaded(self, *args, **kwargs):
         self._start_save_task()
         logger.info(
             f"[交互印象] 已启动，加载 {len(self._impressions)} 条印象；"
@@ -153,7 +153,7 @@ class ImpressionPlugin(Star):
                     k: v for k, v in imps.items()
                     if isinstance(v, dict) and v.get("impression")
                 }
-                logger.info(f"[交互印象] 已从文件恢复 {len(self._impressions)} 条印象。")
+                logger.debug(f"[交互印象] 已从文件恢复 {len(self._impressions)} 条印象。")
         except Exception as e:
             logger.warning(f"[交互印象] 加载持久化数据失败: {e}")
 
@@ -281,7 +281,7 @@ class ImpressionPlugin(Star):
     # ------------------------------------------------------------------ LLM 请求钩子
 
     @filter.on_llm_request()
-    async def on_llm_request(self, event: AstrMessageEvent):
+    async def on_llm_request(self, event: AstrMessageEvent, *args, **kwargs):
         """LLM 请求前：注入已有印象 + 异步触发更新判断。"""
         try:
             if not bool(self.config.get("enable", True)):
@@ -817,7 +817,7 @@ class ImpressionPlugin(Star):
 
     @filter.command("impression_list", alias={"印象列表"})
     @filter.permission_type(filter.PermissionType.ADMIN)
-    async def cmd_list(self, event: AstrMessageEvent):
+    async def cmd_list(self, event: AstrMessageEvent, *args, **kwargs):
         """列出所有印象。"""
         if not self._impressions:
             yield event.plain_result("当前没有任何印象。")
@@ -843,7 +843,7 @@ class ImpressionPlugin(Star):
 
     @filter.command("impression_show", alias={"查看印象"})
     @filter.permission_type(filter.PermissionType.ADMIN)
-    async def cmd_show(self, event: AstrMessageEvent):
+    async def cmd_show(self, event: AstrMessageEvent, *args, **kwargs):
         """查看印象详情：/查看印象 [key关键词]，无参数则查当前会话。"""
         text = (getattr(event, "message_str", "") or "").strip()
         parts = text.split(maxsplit=1) if text else []
@@ -888,7 +888,7 @@ class ImpressionPlugin(Star):
 
     @filter.command("impression_delete", alias={"删除印象"})
     @filter.permission_type(filter.PermissionType.ADMIN)
-    async def cmd_delete(self, event: AstrMessageEvent):
+    async def cmd_delete(self, event: AstrMessageEvent, *args, **kwargs):
         """删除印象：/删除印象 <key关键词>。"""
         text = (getattr(event, "message_str", "") or "").strip()
         parts = text.split(maxsplit=1) if text else []
@@ -910,7 +910,7 @@ class ImpressionPlugin(Star):
 
     @filter.command("impression_set", alias={"设置印象"})
     @filter.permission_type(filter.PermissionType.ADMIN)
-    async def cmd_set(self, event: AstrMessageEvent):
+    async def cmd_set(self, event: AstrMessageEvent, *args, **kwargs):
         """手动设置当前会话的印象：/设置印象 <内容>。"""
         text = (getattr(event, "message_str", "") or "").strip()
         parts = text.split(maxsplit=1) if text else []
@@ -925,7 +925,7 @@ class ImpressionPlugin(Star):
 
     @filter.command("impression_refresh", alias={"刷新印象"})
     @filter.permission_type(filter.PermissionType.ADMIN)
-    async def cmd_refresh(self, event: AstrMessageEvent):
+    async def cmd_refresh(self, event: AstrMessageEvent, *args, **kwargs):
         """强制触发当前会话的印象刷新（忽略节流间隔）。"""
         key, type_, info = self._get_key(event)
         if not self._is_allowed(type_, info):
@@ -943,14 +943,14 @@ class ImpressionPlugin(Star):
 
     @filter.command("impression_save", alias={"保存印象"})
     @filter.permission_type(filter.PermissionType.ADMIN)
-    async def cmd_save(self, event: AstrMessageEvent):
+    async def cmd_save(self, event: AstrMessageEvent, *args, **kwargs):
         """手动保存所有印象到文件。"""
         self._save_now()
         yield event.plain_result(f"已保存 {len(self._impressions)} 条印象到文件。")
 
     @filter.command("impression_status", alias={"印象状态"})
     @filter.permission_type(filter.PermissionType.ADMIN)
-    async def cmd_status(self, event: AstrMessageEvent):
+    async def cmd_status(self, event: AstrMessageEvent, *args, **kwargs):
         """查看插件状态。"""
         from collections import Counter
         type_counter = Counter(v.get("type", "") for v in self._impressions.values())
