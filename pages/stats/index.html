@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>交互印象管理</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="title">
+        <span class="logo">🧠</span>
+        <h1>交互印象管理</h1>
+      </div>
+      <div class="actions">
+        <label class="auto">
+          <input id="autoRefresh" type="checkbox" checked />
+          自动刷新（30s）
+        </label>
+        <button id="saveAllBtn" class="btn">💾 全部保存</button>
+        <button id="refreshBtn" class="btn">🔄 刷新</button>
+      </div>
+    </header>
+
+    <section class="summary" id="summary">加载中…</section>
+
+    <section class="toolbar">
+      <div class="filters">
+        <div class="search-group">
+          <input id="searchInput" type="search" placeholder="搜索 key / 名称 / 印象内容…" />
+          <select id="typeFilter">
+            <option value="">全部类型</option>
+            <option value="group">群聊</option>
+            <option value="private">私聊</option>
+          </select>
+          <button id="searchBtn" class="btn">搜索</button>
+          <button id="clearBtn" class="btn ghost">清除</button>
+        </div>
+        <div class="ops">
+          <button id="refreshAllBtn" class="btn warn">⚡ 触发全部刷新</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="table-wrap">
+      <table id="table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>类型</th>
+            <th>名称</th>
+            <th>Key</th>
+            <th>印象预览</th>
+            <th>更新时间</th>
+            <th class="num">更新次数</th>
+            <th class="num">交互次数</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+      <p class="empty" id="empty" hidden>暂无印象。</p>
+    </section>
+
+    <!-- 编辑弹窗 -->
+    <div class="modal-overlay" id="editModal">
+      <div class="modal-box-wide">
+        <div class="modal-header">
+          <span>编辑印象</span>
+          <button class="modal-close" id="editClose" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="form-row">
+            <label>Key</label>
+            <input id="editKey" type="text" readonly />
+          </div>
+          <div class="form-row">
+            <label>类型</label>
+            <input id="editType" type="text" readonly />
+          </div>
+          <div class="form-row">
+            <label>名称</label>
+            <input id="editName" type="text" readonly />
+          </div>
+          <div class="form-row">
+            <label id="editImpressionLabel">印象内容 <span class="counter" id="editCounter"></span></label>
+            <textarea id="editImpression" rows="14" placeholder="印象内容…"></textarea>
+          </div>
+          <div class="form-row meta-row">
+            <span>创建：<em id="editCreated">-</em></span>
+            <span>更新：<em id="editUpdated">-</em></span>
+            <span>更新次数：<em id="editUpdateCount">-</em></span>
+            <span>交互次数：<em id="editInterCount">-</em></span>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn ghost" id="editCancel">取消</button>
+          <button class="btn" id="editSaveBtn">💾 保存修改</button>
+          <button class="btn warn" id="editRefreshBtn">⚡ 触发刷新</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 自定义确认弹窗（替代被沙箱阻止的 confirm） -->
+    <div class="modal-overlay" id="confirmModal">
+      <div class="modal-box">
+        <div class="modal-header">
+          <span>确认</span>
+          <button class="modal-close" id="confirmClose" aria-label="关闭">×</button>
+        </div>
+        <div class="modal-body">
+          <p id="confirmText" class="confirm-text">确认？</p>
+        </div>
+        <div class="modal-footer">
+          <button class="btn ghost" id="confirmCancel">取消</button>
+          <button class="btn" id="confirmOk">确认</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast 容器 -->
+    <div id="toastBox" class="toast-box"></div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>
