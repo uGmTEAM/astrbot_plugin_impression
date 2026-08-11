@@ -1,0 +1,90 @@
+{
+  "enable": {
+    "description": "是否启用交互印象",
+    "type": "bool",
+    "default": true,
+    "hint": "关闭后插件不再注入印象，也不会调用 LLM 生成/决定印象。"
+  },
+  "impression_provider_id": {
+    "description": "生成印象的模型提供商",
+    "type": "string",
+    "default": "",
+    "hint": "用于生成印象描述的 LLM。留空则自动使用当前会话配置的聊天模型提供商。建议选用能力较强、上下文较长的模型以保证印象质量。",
+    "_special": "select_provider"
+  },
+  "decide_provider_id": {
+    "description": "决定是否更新的模型提供商",
+    "type": "string",
+    "default": "",
+    "hint": "用于判断本次交互是否需要更新印象的 LLM。留空则自动使用当前会话配置的聊天模型提供商。建议选用响应快、成本低的模型（如 flash/mini 系列）以降低开销。",
+    "_special": "select_provider"
+  },
+  "inject_mode": {
+    "description": "印象注入方式",
+    "type": "string",
+    "default": "system_prompt",
+    "hint": "选择如何把印象注入到 LLM 请求：system_prompt=追加到系统提示词末尾；append_message=追加到用户消息末尾；both=两者都追加。推荐 system_prompt。",
+    "_special": "select",
+    "_options": ["system_prompt", "append_message", "both"]
+  },
+  "header_text": {
+    "description": "注入印象的头部说明",
+    "type": "text",
+    "default": "以下是关于当前会话对象（群聊或用户）的印象描述，请在回复时参考以保持一致性与个性化：",
+    "hint": "注入到 LLM 的印象会以此文本开头，再接印象内容。支持换行。"
+  },
+  "impression_prompt": {
+    "description": "生成印象的系统提示词",
+    "type": "text",
+    "default": "你是一个会话印象分析助手。请根据以下信息生成一段简洁的印象描述。\n\n输入信息：\n- 会话类型（群聊/私聊）\n- 名称（群聊为群名称，私聊为用户名）\n- ID（群ID或用户ID）\n- 已有印象（如有）\n- 最近对话内容（用户消息与AI回复）\n\n生成要求：\n1. 群聊印象应包含群名称、群氛围、群成员整体特点、常见话题等\n2. 私聊印象应包含用户名、用户性格、兴趣、说话风格、与AI的关系状态\n3. 印象应基于对话事实，不要凭空捏造\n4. 简洁明了，不超过200字\n5. 用第二人称描述（如\"你是一个...的群\"或\"你是一个...的人\"）\n6. 若已有印象，应在保留有效信息的基础上增量更新\n\n请严格只输出印象文本，不要输出任何解释、JSON、代码块或其他格式。",
+    "hint": "生成印象 LLM 的系统提示词。会附加用户消息（含会话信息+已有印象+最近对话）。"
+  },
+  "decide_prompt": {
+    "description": "决定是否更新的系统提示词",
+    "type": "text",
+    "default": "你是一个印象更新判断助手。请根据已有印象和最近对话，判断是否需要更新印象描述。\n\n判断标准：\n- 对话中出现了新的人物特征、兴趣、关系变化、群氛围变化等有效信息 → 需要更新\n- 对话只是普通问候、闲聊、问答，没有新的印象信息 → 不需要更新\n- 已有印象为空且对话有实质内容 → 需要更新\n- 已有印象与对话一致，无新信息 → 不需要更新\n\n请严格只输出如下 JSON，不要输出任何其他文字或解释：\n{\"need_update\": true, \"reason\": \"简要原因，不超过30字\"}\n或\n{\"need_update\": false, \"reason\": \"无\"}",
+    "hint": "决定 LLM 的系统提示词。模型需输出 {\"need_update\": bool, \"reason\": str} 格式的 JSON。"
+  },
+  "decide_interval": {
+    "description": "决定间隔（秒）",
+    "type": "int",
+    "default": 0,
+    "hint": "同一会话两次调用「决定 LLM」的最小间隔。默认 0（每次交互都判断）。设为 60-300 可降低开销。"
+  },
+  "decide_after_seconds": {
+    "description": "决定前等待回复时间（秒）",
+    "type": "int",
+    "default": 5,
+    "hint": "在 LLM 请求后等待多少秒再触发「决定 LLM」，以便读取包含本次 AI 回复的对话历史。默认 5 秒。设为 0 则立即基于用户消息判断（不等待回复）。"
+  },
+  "max_impression_length": {
+    "description": "印象最大长度",
+    "type": "int",
+    "default": 500,
+    "hint": "生成的印象超过此长度会被截断。默认 500 字。"
+  },
+  "include_private": {
+    "description": "是否处理私聊",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后，私聊也会生成并注入印象（按用户ID区分）。默认开启。"
+  },
+  "whitelist_groups": {
+    "description": "群聊白名单",
+    "type": "list",
+    "default": [],
+    "hint": "只处理这些群 ID 的交互（留空=所有群）。与黑名单同时配置时，白名单优先。"
+  },
+  "blacklist_groups": {
+    "description": "群聊黑名单",
+    "type": "list",
+    "default": [],
+    "hint": "不处理这些群 ID 的交互。"
+  },
+  "persist": {
+    "description": "是否持久化印象",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后，印象会保存到插件目录的 impression_data.json，重启后恢复。关闭则仅存内存，重启丢失。"
+  }
+}

@@ -1,0 +1,8 @@
+name: astrbot_plugin_impression
+display_name: 交互印象
+desc: 在每个会话（群聊或私聊）首次交互时由 LLM 生成一段印象描述（群聊包含群名称），在后续每次交互时把印象注入到 LLM 提示词中，并由独立的「决定 LLM」判断本次交互是否需要更新印象，需要时再由「生成印象 LLM」生成新印象。生成印象与决定是否更新使用两个可独立配置的模型提供商。
+short_desc: 每次交互注入会话印象，由独立LLM决定是否更新并生成新印象。
+author: uGmTEAM
+repo: ""
+version: 1.0.0
+astrbot_version: ">=4.5.7"
