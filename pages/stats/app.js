@@ -94,27 +94,25 @@ function isBridgeLooseValid(b) {
   return typeof b.apiGet === "function" || typeof b.apiPost === "function";
 }
 
-// 先严格找
-_bridge = findBridge("strict");
+// 初始不立即判定，由 initBridge() 异步探测
+// （AstrBot 可能异步注入 window.AstrBotPluginPage，同步执行 findBridge() 往往拿不到）
+_bridge = null;
 
-if (!_bridge) {
-  // 宽松找
-  _bridge = findBridge("loose");
+function _applyBridge(b) {
+  if (!b) return false;
+  if (typeof b.ready !== "function") b.ready = () => Promise.resolve();
+  if (typeof b.apiGet !== "function") {
+    b.apiGet = () => Promise.reject(new Error("bridge 不支持 apiGet"));
+  }
+  if (typeof b.apiPost !== "function") {
+    b.apiPost = () => Promise.reject(new Error("bridge 不支持 apiPost"));
+  }
+  _bridge = b;
+  _fallbackFetch = false;
+  return true;
 }
 
-if (_bridge) {
-  // 补齐缺失
-  if (typeof _bridge.ready !== "function") _bridge.ready = () => Promise.resolve();
-  if (typeof _bridge.apiGet !== "function") {
-    // loose 模式下可能只有 apiPost，兜底给 apiGet（一般不会走到）
-    _bridge.apiGet = () => Promise.reject(new Error("bridge 不支持 apiGet，已切直连"));
-  }
-  if (typeof _bridge.apiPost !== "function") {
-    _bridge.apiPost = () => Promise.reject(new Error("bridge 不支持 apiPost，已切直连"));
-  }
-  _fallbackFetch = false;
-} else {
-  // 兜底：直连 fetch 模式
+function _applyFallbackFetch() {
   _fallbackFetch = true;
   _bridge = {
     ready: () => Promise.resolve(),
@@ -123,7 +121,63 @@ if (_bridge) {
   };
 }
 
-const bridge = _bridge;
+// 轮询等待 bridge 注入（AstrBot 可能异步注入 window.AstrBotPluginPage）
+function waitForBridge(timeout = 6000, interval = 150) {
+  return new Promise((resolve) => {
+    const tryFind = () => findBridge("strict") || findBridge("loose");
+    const b = tryFind();
+    if (b) return resolve(b);
+    const start = Date.now();
+    const timer = setInterval(() => {
+      const found = tryFind();
+      if (found || Date.now() - start >= timeout) {
+        clearInterval(timer);
+        resolve(found);
+      }
+    }, interval);
+  });
+}
+
+// 一次性初始化：先轮询等待 bridge，超时则降级到直连
+async function initBridge() {
+  const b = await waitForBridge(6000);
+  if (b && _applyBridge(b)) {
+    return;
+  }
+  _applyFallbackFetch();
+}
+
+// bridge 代理对象：对外接口稳定，内部按 _bridge 实际状态调用，失败时自动降级到直连 fetch
+const bridge = {
+  ready: async () => {
+    if (_bridge && typeof _bridge.ready === "function") {
+      try { await _bridge.ready(); } catch (_) {}
+    }
+  },
+  apiGet: async (path, params) => {
+    try {
+      return await _bridge.apiGet(path, params);
+    } catch (e) {
+      // bridge 调用失败，降级到直连 fetch
+      if (!_fallbackFetch) {
+        _applyFallbackFetch();
+        return await _bridge.apiGet(path, params);
+      }
+      throw e;
+    }
+  },
+  apiPost: async (path, body) => {
+    try {
+      return await _bridge.apiPost(path, body);
+    } catch (e) {
+      if (!_fallbackFetch) {
+        _applyFallbackFetch();
+        return await _bridge.apiPost(path, body);
+      }
+      throw e;
+    }
+  },
+};
 
 // ready 之后再做一次探测（某些 AstrBot 版本是 ready() 后才真正注入 apiGet/apiPost）
 let _bridgeReady = false;
@@ -136,34 +190,10 @@ async function ensureBridgeReady() {
   } catch (e) {
     console.warn("bridge.ready 异常，继续", e);
   }
-  // ready 后宽松再探测一次
-  const postReady = findBridge("loose");
-  if (postReady && !_fallbackFetch) {
-    // 补充缺失方法（保持原 bridge 不变）
-    if (typeof bridge.apiGet !== "function" && typeof postReady.apiGet === "function") bridge.apiGet = postReady.apiGet.bind(postReady);
-    if (typeof bridge.apiPost !== "function" && typeof postReady.apiPost === "function") bridge.apiPost = postReady.apiPost.bind(postReady);
-  }
-  // 如果当前还是 fallback 模式，ready 后严格找一次；找到就切
-  if (_fallbackFetch) {
-    const strictPost = findBridge("strict");
-    if (strictPost) {
-      console.info("[impression] ready 后拿到原生 bridge，从直连模式切回 bridge 模式");
-      _bridge.apiGet = (p, q) => strictPost.apiGet(p, q);
-      _bridge.apiPost = (p, b) => strictPost.apiPost(p, b);
-      if (typeof strictPost.ready === "function") { try { await strictPost.ready(); } catch(_) {} }
-      _fallbackFetch = false;
-    } else {
-      const loosePost = findBridge("loose");
-      if (loosePost) {
-        console.info("[impression] ready 后拿到（宽松）bridge，尝试替换");
-        if (typeof loosePost.apiGet === "function")  _bridge.apiGet  = (p, q) => loosePost.apiGet(p, q);
-        if (typeof loosePost.apiPost === "function") _bridge.apiPost = (p, b) => loosePost.apiPost(p, b);
-        // 是否彻底退出 fallback？如果两边都有就切；否则保留 fetch 兜底
-        if (typeof loosePost.apiGet === "function" && typeof loosePost.apiPost === "function") {
-          _fallbackFetch = false;
-        }
-      }
-    }
+  // ready 后强制重新探测（即使当前是 fallback 模式，也尝试切回原生 bridge）
+  const postReady = findBridge("strict") || findBridge("loose");
+  if (postReady) {
+    _applyBridge(postReady);
   }
   _bridgeReady = true;
 }
@@ -177,8 +207,10 @@ function diagBridgeText() {
   lines.push(`hash: ${window.location.hash || "(none)"}`);
   lines.push(`protocol: ${window.location.protocol} (mixed=${window.location.protocol === 'https:' ? 'HTTPS/' : 'HTTP/'}${location.port})`);
   lines.push(`fallback: ${_fallbackFetch ? "YES" : "NO"}`);
-  lines.push(`bridge.fn.apiGet: ${typeof (bridge && bridge.apiGet)}`);
-  lines.push(`bridge.fn.apiPost: ${typeof (bridge && bridge.apiPost)}`);
+  lines.push(`_bridge: ${_bridge ? "object" : "null"}`);
+  lines.push(`_bridge.fn.apiGet: ${typeof (_bridge && _bridge.apiGet)}`);
+  lines.push(`_bridge.fn.apiPost: ${typeof (_bridge && _bridge.apiPost)}`);
+  lines.push(`_bridge.fn.ready: ${typeof (_bridge && _bridge.ready)}`);
   lines.push(`候选对象:`);
   for (const d of _bridgeDiagnostics) {
     if (d.error) { lines.push(`  ${d.label}.${d.name}: ERR ${d.error}`); continue; }
@@ -899,13 +931,8 @@ setupAuto();
 
 (async function boot() {
   try {
-    if (bridge && typeof bridge.ready === "function") {
-      try {
-        await bridge.ready();
-      } catch (e) {
-        console.warn("bridge.ready failed, continue with fallback", e);
-      }
-    }
+    // 先轮询等待 bridge 注入（最多 6s），超时则降级到直连 fetch
+    await initBridge();
     await renderAll();
   } catch (e) {
     console.error(e);
