@@ -230,7 +230,14 @@ window.__impressionDiag = diagBridgeText;
 //      这在 iframe 下（或 AstrBot 挂在反向代理子路径下）经常是唯一可行的方式
 function candidatePrefixes() {
   const origin = window.location.origin;
+  // 最高优先级：带 /page 后缀的路径（AstrBot 插件页面桥接标准）
   const relative = [
+    `/${PLUGIN_NAME}/page/`,
+    `/api/plugin/${PLUGIN_NAME}/page/`,
+    `/api/${PLUGIN_NAME}/page/`,
+    `/plugin_api/${PLUGIN_NAME}/page/`,
+    `/plugins/${PLUGIN_NAME}/page/`,
+    `/plugin/${PLUGIN_NAME}/page/`,
     `/${PLUGIN_NAME}/`,
     `/api/plugin/${PLUGIN_NAME}/`,
     `/api/${PLUGIN_NAME}/`,
@@ -242,6 +249,9 @@ function candidatePrefixes() {
   const segs = window.location.pathname.split("/").filter(Boolean);
   for (let i = 1; i <= Math.min(segs.length, 3); i++) {
     const pre = "/" + segs.slice(0, i).join("/");
+    relative.push(`${pre}/${PLUGIN_NAME}/page/`);
+    relative.push(`${pre}/api/${PLUGIN_NAME}/page/`);
+    relative.push(`${pre}/plugin/${PLUGIN_NAME}/page/`);
     relative.push(`${pre}/${PLUGIN_NAME}/`);
     relative.push(`${pre}/api/${PLUGIN_NAME}/`);
     relative.push(`${pre}/plugin/${PLUGIN_NAME}/`);
@@ -253,6 +263,9 @@ function candidatePrefixes() {
     const parts = p.split("/").filter(Boolean);
     for (let k = 1; k <= Math.min(parts.length, 4); k++) {
       const sub = "/" + parts.slice(0, parts.length - k + 1).join("/") + "/";
+      relative.push(`${sub}${PLUGIN_NAME}/page/`);
+      relative.push(`${sub}api/${PLUGIN_NAME}/page/`);
+      relative.push(`${sub}plugin/${PLUGIN_NAME}/page/`);
       relative.push(`${sub}${PLUGIN_NAME}/`);
       relative.push(`${sub}api/${PLUGIN_NAME}/`);
       relative.push(`${sub}plugin/${PLUGIN_NAME}/`);
