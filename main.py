@@ -50,31 +50,46 @@ DEFAULT_HEADER = (
 )
 
 DEFAULT_SUMMARY_PROMPT = (
-    "你是一名「AI印象助理」，需要以我（AI自己）的第一人称视角，"
-    "生成一段「我对这个人的印象」文本，用于在我每次回复这个人时注入到提示词。\n\n"
+    "你是一名「AI印象助理」，需要严格基于下面给出的「我（AI本人）的人设」，"
+    "以第一人称视角生成一段「我对这个人的印象」文本，"
+    "用于在我每次回复这个人时注入到提示词，保持语气和记忆连贯。\n\n"
+    "⚠️ 绝对禁止（违反任意一条即视为不合格输出）：\n"
+    "- 禁止在印象中自我介绍或编造任何AI默认身份（如 Agnes / Sapiens AI / 模型名 / 开发者名称 等），"
+    "我是谁完全由「我的人设」字段决定，不要去设想我叫什么名字、由谁开发。\n"
+    "- 禁止使用第三人称代词：禁止出现「他/她/该用户/用户本人/这个用户/机器人本身/模型/AI本身」等旁观者口吻。\n"
+    "- 禁止凭空捏造不存在的经历、情绪或关系。\n\n"
     "输入信息：\n"
-    "- 这个人的名称（可能来自群昵称或私聊用户名）\n"
+    "- 【我的人设】：我（AI）当前使用的人设设定（语气、称呼、性格、背景等，必须严格遵守）\n"
+    "- 【首次记录名称】：我第一次见到这个人时他用的名称（永久固定，作为身份锚点）\n"
+    "- 【最新名称】：这个人当前在用的名称（可能改名了）\n"
+    "- 【偏好名称】：这个人希望我称呼他用的名称（优先级最高，可能为空表示沿用首次/最新名称）\n"
     "- 这个人的ID\n"
     "- 我之前对这个人的印象（如有，含上一轮总结）\n"
     "- 最近对话内容（用户消息与我（AI）的回复）\n\n"
+    "名称处理规则：\n"
+    "1. 生成印象时，可自由决定在 summary 哪里提及这个人的名称；如果决定不提及，则放在正文开头一行："
+    "「【这是关于XX的印象：】」（XX 用偏好名称 > 首次记录名称 > 最新名称 的优先级选取）。\n"
+    "2. 如果在最近对话中明确识别到这个人要求改名（如「叫我XX」「我改名为XX」「以后叫我XX」），"
+    "请在输出 JSON 的 preferred_name 字段填入新名称；否则填 null 表示不更改。\n"
+    "3. 不要把旧名称从印象里抹除，改名只在 preferred_name 字段体现，正文里可顺带提及「以前叫XX」。\n\n"
     "生成要求（必须严格遵守，否则输出视为无效）：\n"
     "1. summary 必须是「我（AI）」的第一人称自述口吻。使用「我记得」「我认为」「你给我的感觉是」「我和你谈到」等日记/自述式表达。\n"
-    "2. 必须直接称呼对方为「你」。\n"
-    "3. 严格禁止使用第三人称代词：禁止出现「他/她/该用户/用户本人/这个用户/机器人本身/模型/AI本身」等旁观者口吻；出现即视为不合格。\n"
-    "4. 印象必须包含这个人的性格、兴趣、说话风格、和我（AI）的关系状态，以及我观察到的群聊表现（如果来自群聊）。\n"
-    "5. 印象必须基于真实对话事实，不要凭空捏造不存在的经历或情绪。\n"
-    "6. 若已有印象（含上一轮总结），要在保留重要信息的基础上增量合并更新；历史事实不能因为新对话而抹除。\n"
-    "7. 不要使用「今天/昨天/前天」等相对时间词，改用具体日期（如 2026-08-11）。\n"
-    "8. topics 是印象的主题标签（2-6 个短语）\n"
-    "9. key_facts 是我要长期记住的关键事实列表（每项一句话，最多 8 条）\n"
-    "10. sentiment 表示整体情感倾向：positive / neutral / negative\n"
-    "11. 整体字数控制在 500-800 字左右。\n\n"
+    "2. 必须直接称呼对方为「你」或对方的偏好名称。\n"
+    "3. 印象必须包含这个人的性格、兴趣、说话风格、和我（AI）的关系状态，以及我观察到的群聊表现（如果来自群聊）。\n"
+    "4. 印象必须基于真实对话事实，不要凭空捏造不存在的经历或情绪。\n"
+    "5. 若已有印象（含上一轮总结），要在保留重要信息的基础上增量合并更新；历史事实不能因为新对话而抹除。\n"
+    "6. 不要使用「今天/昨天/前天」等相对时间词，改用具体日期（如 2026-08-11）。\n"
+    "7. topics 是印象的主题标签（2-6 个短语）\n"
+    "8. key_facts 是我要长期记住的关键事实列表（每项一句话，最多 8 条）\n"
+    "9. sentiment 表示整体情感倾向：positive / neutral / negative\n"
+    "10. 整体字数控制在 500-800 字左右。\n\n"
     "请严格只输出如下 JSON，不要输出任何解释、Markdown 或其他格式：\n"
     "{\n"
     '  "summary": "第一人称自述印象正文（我/我记得/你…）",\n'
     '  "topics": ["主题1", "主题2"],\n'
     '  "key_facts": ["关键事实1", "关键事实2"],\n'
-    '  "sentiment": "positive|neutral|negative"\n'
+    '  "sentiment": "positive|neutral|negative",\n'
+    '  "preferred_name": "用户希望被称呼的名称（识别到改名请求时填新名称，否则填null）"\n'
     "}"
 )
 
@@ -383,18 +398,46 @@ class ImpressionPlugin(Star):
             logger.warning(f"[交互印象] on_llm_request 异常: {e}")
 
     def _inject_summary(self, event: AstrMessageEvent, key: str):
-        """注入最新一条印象到 LLM 请求。"""
+        """注入最新一条印象到 LLM 请求。
+        同时把名称信息（首次记录/最新/偏好）注入 system_prompt，
+        让 LLM 在对话里能正确称呼对方。
+        """
         obj = self._summaries.get(key)
         if not obj or not obj.get("summary"):
             return
         text = obj["summary"]
         header = str(self.config.get("header_text") or DEFAULT_HEADER)
         block = f"{header}\n{text}"
+
+        # 构造名称信息块（注入到 system_prompt）
+        first_seen = obj.get("first_seen_name", "") or obj.get("user_name", "") or ""
+        latest = obj.get("latest_name", "") or first_seen
+        preferred = obj.get("user_preferred_name", "") or ""
+        # 用于对话称呼的名称：偏好 > 首次 > 最新
+        call_name = preferred or first_seen or latest
+        name_lines = []
+        if call_name:
+            name_lines.append(f"当前对话用户称呼：{call_name}")
+        if first_seen and first_seen != call_name:
+            name_lines.append(f"首次记录名称：{first_seen}")
+        if latest and latest != first_seen and latest != call_name:
+            name_lines.append(f"最新名称：{latest}")
+        if preferred and preferred != call_name:
+            name_lines.append(f"用户偏好名称：{preferred}")
+        name_block = ""
+        if name_lines:
+            name_block = "【对话人名称信息】\n" + "\n".join(name_lines) + "\n\n"
+
+        # 名称信息只注入到 system_prompt（不污染 message_str）
+        full_block_system = name_block + block if name_block else block
+        # append_message 不带名称信息
+        full_block_msg = block
+
         mode = self._inject_mode()
         if mode in ("system_prompt", "both"):
-            self._append_attr(event, "system_prompt", block)
+            self._append_attr(event, "system_prompt", full_block_system)
         if mode in ("append_message", "both"):
-            self._append_attr(event, "message_str", block)
+            self._append_attr(event, "message_str", full_block_msg)
 
     @staticmethod
     def _append_attr(obj: Any, attr: str, block: str):
@@ -566,6 +609,78 @@ class ImpressionPlugin(Star):
 
     # ------------------------------------------------------------------ LLM 调用
 
+    def _get_persona_prompt(self, event: Any = None) -> str:
+        """获取 AstrBot 人设（全局系统提示词）。
+        优先级：
+          1. 从 event 对象上取已经注入的 system_prompt（如果是 on_llm_request 事件）
+          2. 从 AstrBot 全局 config 读取 persona / system_prompt 相关字段
+          3. 降级为空字符串
+        """
+        try:
+            if event is not None:
+                sp = getattr(event, "system_prompt", "") or ""
+                if sp and len(sp.strip()) > 10:
+                    return sp.strip()
+        except Exception:
+            pass
+        try:
+            getter = getattr(self.context, "get_config", None)
+            if callable(getter):
+                cfg = getter() or {}
+            else:
+                cfg = {}
+        except Exception:
+            cfg = {}
+        if not isinstance(cfg, dict):
+            cfg = {}
+        candidates = []
+        # AstrBot 常见人设字段
+        for key_path in [
+            ("persona",),
+            ("persona", "prompt"),
+            ("persona", "content"),
+            ("system_prompt",),
+            ("default_system_prompt",),
+            ("global", "persona"),
+            ("global", "system_prompt"),
+            ("dashboard", "persona"),
+        ]:
+            v = cfg
+            ok = True
+            for k in key_path:
+                if isinstance(v, dict) and k in v:
+                    v = v[k]
+                else:
+                    ok = False
+                    break
+            if ok and isinstance(v, str) and len(v.strip()) > 10:
+                candidates.append(v.strip())
+        if candidates:
+            # 选最长的一个（通常是完整人设）
+            candidates.sort(key=len, reverse=True)
+            return candidates[0]
+        # 降级：直接从 ~/.config/astrbot/config.json 读（如果 get_config 不可用）
+        try:
+            home = os.path.expanduser("~")
+            cfg_path = os.path.join(home, ".config", "astrbot", "config.json")
+            if os.path.exists(cfg_path):
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    disk_cfg = json.load(f)
+                if isinstance(disk_cfg, dict):
+                    for key in ("persona", "system_prompt", "default_system_prompt"):
+                        v = disk_cfg.get(key)
+                        if isinstance(v, str) and len(v.strip()) > 10:
+                            return v.strip()
+                    p = disk_cfg.get("persona")
+                    if isinstance(p, dict):
+                        for k in ("prompt", "content", "text"):
+                            v = p.get(k)
+                            if isinstance(v, str) and len(v.strip()) > 10:
+                                return v.strip()
+        except Exception:
+            pass
+        return ""
+
     async def _get_provider_id(self, configured: str, umo: str) -> str:
         if configured:
             return configured
@@ -583,6 +698,18 @@ class ImpressionPlugin(Star):
         provider_id = await self._get_provider_id(self._decide_provider_id(), umo)
         if not provider_id:
             return False, "无 provider"
+
+        persona = self._get_persona_prompt(event)
+        base_system = "你是一个印象更新判断助手。"
+        if persona:
+            decide_system = (
+                "【我的人设（必须严格遵守）】：\n"
+                f"{persona[:2000]}\n\n"
+                f"{base_system}\n"
+                "请基于上述人设的第一人称视角判断是否需要更新我对这个人的印象。"
+            )
+        else:
+            decide_system = base_system
 
         prompt_tpl = str(self.config.get("decide_prompt") or DEFAULT_DECIDE_PROMPT)
         try:
@@ -602,7 +729,7 @@ class ImpressionPlugin(Star):
             resp = await self.context.llm_generate(
                 chat_provider_id=provider_id,
                 prompt=user_prompt,
-                system_prompt="你是一个印象更新判断助手。",
+                system_prompt=decide_system,
             )
             text = getattr(resp, "completion_text", "") or ""
             return self._parse_decide(text)
@@ -657,6 +784,20 @@ class ImpressionPlugin(Star):
         name_label = info.get("user_name") or info.get("user_id") or ""
         id_label = info.get("user_id") or ""
 
+        # 获取 AstrBot 人设（必须使用，禁止默认身份如 Agnes/Sapiens AI）
+        persona = self._get_persona_prompt(event)
+        if not persona:
+            persona = "（未配置人设，请使用 AstrBot 自带的人设系统配置我的身份，禁止在印象中编造任何默认身份）"
+
+        # ===== 名称三字段 =====
+        old_record = self._summaries.get(key, {})
+        first_seen_name = old_record.get("first_seen_name", "") or name_label
+        latest_name = name_label or old_record.get("latest_name", "") or first_seen_name
+        preferred_name = old_record.get("user_preferred_name", "") or ""
+        # 如果还没有 first_seen_name（第一次生成），用当前 name_label 作为锚点
+        if not first_seen_name:
+            first_seen_name = name_label or id_label
+
         # 构造已有印象文本（含上一轮总结，强调合并）
         if old_summary:
             existing_text = (
@@ -667,19 +808,35 @@ class ImpressionPlugin(Star):
             existing_text = "已有印象：（无，这是第一次生成）"
 
         user_prompt = (
-            f"名称：{name_label}\n"
+            f"【我的人设】：\n{persona[:3000]}\n\n"
+            f"【首次记录名称】：{first_seen_name}\n"
+            f"【最新名称】：{latest_name}\n"
+            f"【偏好名称】：{preferred_name or '（无，沿用首次/最新名称）'}\n"
             f"ID：{id_label}\n"
             f"{existing_text}\n\n"
             f"最近对话：\n{conversation[:3000]}\n\n"
-            "请生成新的印象（与上一轮总结合并，仅输出 JSON，不要任何额外内容）。"
+            "请生成新的印象（必须严格使用上面给出的人设口吻，禁止自我介绍或编造 AI 身份，"
+            "名称可自由决定在 summary 哪里提及，若决定不提起则放正文开头一行【这是关于XX的印象：】，"
+            "识别到用户要求改名时在 preferred_name 字段填新名称，"
+            "与上一轮总结合并，仅输出 JSON，不要任何额外内容）。"
         )
 
         system_prompt = str(self.config.get("summary_prompt") or self.config.get("impression_prompt") or DEFAULT_SUMMARY_PROMPT)
+        # 如果人设不是占位文本，也把人设追加到 system_prompt 前面，双重保险
+        if "禁止在印象中编造" not in persona:
+            full_system = (
+                f"【我的人设（必须严格遵守，禁止使用 Agnes/Sapiens AI 等默认身份）】\n"
+                f"{persona[:3000]}\n\n"
+                f"===============================\n\n"
+                f"{system_prompt}"
+            )
+        else:
+            full_system = system_prompt
         try:
             resp = await self.context.llm_generate(
                 chat_provider_id=provider_id,
                 prompt=user_prompt,
-                system_prompt=system_prompt,
+                system_prompt=full_system,
             )
             text = getattr(resp, "completion_text", "") or ""
             return self._parse_summary(text)
@@ -731,17 +888,34 @@ class ImpressionPlugin(Star):
         if sentiment not in ("positive", "neutral", "negative"):
             sentiment = "neutral"
 
-        return {
+        # preferred_name：LLM 识别到用户要求改名时返回的非空字符串
+        preferred_name = None
+        raw_pn = data.get("preferred_name", None)
+        if isinstance(raw_pn, str):
+            raw_pn = raw_pn.strip()
+            if raw_pn and raw_pn.lower() not in ("null", "none", "n/a", ""):
+                preferred_name = raw_pn
+        # 兼容：忽略非字符串
+
+        result = {
             "summary": summary,
             "topics": topics,
             "key_facts": key_facts,
             "sentiment": sentiment,
         }
+        if preferred_name:
+            result["preferred_name"] = preferred_name
+        return result
 
     def _save_summary(
         self, key: str, type_: str, info: dict, data: dict
     ):
-        """保存新印象：追加到 history 列表，只保留最近 max_history_count 条。"""
+        """保存新印象：追加到 history 列表，只保留最近 max_history_count 条。
+        同时维护三个名称字段：
+          - first_seen_name：第一次记录时的名称（永久不变）
+          - latest_name：每次更新为当前对话里看到的名称
+          - user_preferred_name：用户主动要求改的名称（优先级最高，可为空）
+        """
         now = time.time()
         old = self._summaries.get(key, {})
         summary = data.get("summary", "")
@@ -769,8 +943,30 @@ class ImpressionPlugin(Star):
         # 最新一条的 summary 作为主 summary（用于注入）
         latest = history[-1]
 
-        user_name = info.get("user_name", "") or old.get("user_name", "")
+        # ===== 名称三字段维护 =====
+        current_uname = info.get("user_name", "") or ""
+        # first_seen_name：首次记录时永久固定
+        first_seen_name = old.get("first_seen_name", "")
+        if not first_seen_name and current_uname:
+            first_seen_name = current_uname
+        # latest_name：每次都更新为当前对话里看到的名称
+        latest_name = current_uname or old.get("latest_name", "") or first_seen_name
+        # user_preferred_name：LLM 识别到改名请求时返回的非空字符串；命令也可手动改
+        preferred_name = old.get("user_preferred_name", "") or ""
+        new_preferred = data.get("preferred_name", None)
+        if isinstance(new_preferred, str):
+            new_preferred = new_preferred.strip()
+            if new_preferred:
+                preferred_name = new_preferred
+        # 兼容 None：如果 LLM 明确返回 null，不改
+        # 兼容旧数据：如果没有 first_seen_name 但有 user_name，用 user_name
+        if not first_seen_name:
+            first_seen_name = old.get("user_name", "") or current_uname
+
         user_id = info.get("user_id", "") or old.get("user_id", "")
+        # 用于显示/注入的名称：优先 preferred > first_seen > latest
+        display_name = preferred_name or first_seen_name or latest_name
+
         record = {
             "summary": latest["summary"],
             "topics": latest.get("topics", []),
@@ -778,7 +974,10 @@ class ImpressionPlugin(Star):
             "sentiment": latest.get("sentiment", "neutral"),
             "type": type_,
             "user_id": user_id,
-            "user_name": user_name,
+            "user_name": display_name,  # 兼容字段，指向 display_name
+            "first_seen_name": first_seen_name,
+            "latest_name": latest_name,
+            "user_preferred_name": preferred_name,
             "group_id": info.get("group_id", "") or old.get("group_id", ""),
             "group_name": info.get("group_name", "") or old.get("group_name", ""),
             "history": history,
@@ -794,7 +993,7 @@ class ImpressionPlugin(Star):
 
     def _register_web_apis(self):
         """注册插件 Web API，供 pages/stats WebUI 调用。"""
-        base = f"/{PLUGIN_NAME}"
+        base = f"/{PLUGIN_NAME}/page"
         reg = self.context.register_web_api
         reg(f"{base}/list", self._api_list, ["GET"], "印象列表")
         reg(f"{base}/detail", self._api_detail, ["GET"], "印象详情")
@@ -1127,6 +1326,78 @@ class ImpressionPlugin(Star):
         """手动保存所有印象到文件。"""
         self._save_now()
         yield event.plain_result(f"已保存 {len(self._summaries)} 条印象到文件。")
+
+    @filter.command("impression_rename", alias={"改印象称呼", "改称呼", "印象改名"})
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def cmd_rename(self, event: AstrMessageEvent, *args, **kwargs):
+        """手动修改某用户在印象里的偏好称呼。
+        用法1（改自己）：/改称呼 新名称
+        用法2（改他人）：/改称呼 @用户 新名称
+        用法3（按ID）：/改称呼 user:12345 新名称
+        留空参数则查看当前称呼。
+        """
+        text = (getattr(event, "message_str", "") or "").strip()
+        parts = text.split(maxsplit=2) if text else []
+        if not parts:
+            yield event.plain_result("用法：/改称呼 [@用户|user:ID] 新名称")
+            return
+
+        # 解析参数
+        target_key = None
+        new_name = None
+        # 优先尝试从消息里提取被@的用户ID
+        at_uids = []
+        try:
+            md = getattr(event, "get_message_entry_by_id", None)
+        except Exception:
+            md = None
+        # 简化：第一段若形如 user:xxx 视为目标 key
+        first = parts[0] if parts else ""
+        if first.startswith("user:"):
+            target_key = first
+            new_name = parts[1] if len(parts) > 1 else ""
+        else:
+            # 默认改自己
+            target_key = f"user:{event.get_sender_id()}"
+            new_name = first
+
+        new_name = (new_name or "").strip()
+        if not new_name:
+            # 查看当前称呼
+            obj = self._summaries.get(target_key, {})
+            if not obj:
+                yield event.plain_result(f"{target_key} 还没有任何印象记录。")
+                return
+            lines = [
+                f"目标：{target_key}",
+                f"首次记录名称：{obj.get('first_seen_name', '') or '（无）'}",
+                f"最新名称：{obj.get('latest_name', '') or '（无）'}",
+                f"用户偏好名称：{obj.get('user_preferred_name', '') or '（无）'}",
+            ]
+            yield event.plain_result("\n".join(lines))
+            return
+
+        # 限制长度
+        if len(new_name) > 64:
+            yield event.plain_result("新称呼过长（最多64字）。")
+            return
+
+        # 找到记录并修改 preferred_name
+        obj = self._summaries.get(target_key)
+        if not obj:
+            yield event.plain_result(f"{target_key} 还没有任何印象记录，无法改名。")
+            return
+        old_preferred = obj.get("user_preferred_name", "") or ""
+        obj["user_preferred_name"] = new_name
+        # 同步更新 user_name 字段（兼容字段，指向 display_name）
+        obj["user_name"] = new_name or obj.get("first_seen_name", "") or obj.get("latest_name", "")
+        obj["updated_at"] = time.time()
+        self._dirty = True
+        self._save_now()
+        yield event.plain_result(
+            f"已将 {target_key} 的偏好称呼从「{old_preferred or '（无）'}改为「{new_name}」。\n"
+            f"（首次记录名称「{obj.get('first_seen_name','')}」永久不变，最新名称「{obj.get('latest_name','')}跟随对话更新）"
+        )
 
     @filter.command("summary_status", alias={"总结状态", "印象状态"})
     @filter.permission_type(filter.PermissionType.ADMIN)
