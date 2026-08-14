@@ -1,5 +1,5 @@
 // =============================================================
-// 印象插件 WebUI 脚本
+// 交互印象插件 WebUI 脚本
 // 优先使用框架注入的 window.AstrBotPluginPage（必须提供 apiGet 或 apiPost）；
 // 未注入时依次尝试 parent / top 上的同名对象；
 // 都不可用则兜底为多路径候选的直接 fetch 调用。
@@ -15,9 +15,10 @@ let _bridge = null;
 let _fallbackFetch = false;
 // 记录直连模式实际命中的基础 URL（避免后续每次都多路径探测）
 let _fetchBasePrefix = null;
+// 诊断：收集在 window 上实际找到的「半成品」bridge（有 ready 无 apiGet）
+let _bridgeDiagnostics = [];
 
-function findBridge() {
-  // 按优先级顺序搜索：同名对象 + 别名对象，跨 window/parent/top
+function scanWindowsForBridges() {
   const bridgeNames = [
     "AstrBotPluginPage",
     "PluginBridge",
@@ -26,33 +27,91 @@ function findBridge() {
     "AstrBotPluginBridge",
     "AstrBotBridge",
     "pluginBridge",
+    "__ASTRBOT_BRIDGE__",
+    "__BRIDGE__",
   ];
-  const windows = [];
-  windows.push(window);
-  try { if (window.parent && window.parent !== window) windows.push(window.parent); } catch (_) {}
-  try { if (window.top && window.top !== window && window.top !== window.parent) windows.push(window.top); } catch (_) {}
-  for (const w of windows) {
+  const wins = [];
+  wins.push({ w: window, label: "window" });
+  try { if (window.parent && window.parent !== window) wins.push({ w: window.parent, label: "parent" }); } catch (_) {}
+  try { if (window.top && window.top !== window && window.top !== window.parent) wins.push({ w: window.top, label: "top" }); } catch (_) {}
+  const found = [];
+  for (const { w, label } of wins) {
     for (const name of bridgeNames) {
       try {
         const cand = w[name];
-        if (isBridgeValid(cand)) return cand;
+        if (!cand) continue;
+        const keys = typeof cand === "object"
+          ? Object.keys(cand).filter(k => typeof cand[k] === "function").slice(0, 10).join(",")
+          : typeof cand;
+        found.push({ label, name, type: typeof cand, fn: keys, validStrict: isBridgeStrictValid(cand), validLoose: isBridgeLooseValid(cand) });
+      } catch (e) {
+        found.push({ label, name, error: String(e).slice(0, 120) });
+      }
+    }
+  }
+  return found;
+}
+
+_bridgeDiagnostics = scanWindowsForBridges();
+
+function findBridge(mode) {
+  // strict: 必须同时有 apiGet + apiPost
+  // loose:  只要有 apiGet 或 apiPost 其中之一
+  const names = [
+    "AstrBotPluginPage",
+    "PluginBridge",
+    "astrbotPlugin",
+    "astrbotPluginBridge",
+    "AstrBotPluginBridge",
+    "AstrBotBridge",
+    "pluginBridge",
+    "__ASTRBOT_BRIDGE__",
+    "__BRIDGE__",
+  ];
+  const wins = [];
+  wins.push(window);
+  try { if (window.parent && window.parent !== window) wins.push(window.parent); } catch (_) {}
+  try { if (window.top && window.top !== window && window.top !== window.parent) wins.push(window.top); } catch (_) {}
+  const check = mode === "strict" ? isBridgeStrictValid : isBridgeLooseValid;
+  for (const w of wins) {
+    for (const name of names) {
+      try {
+        const cand = w[name];
+        if (check(cand)) return cand;
       } catch (_) {}
     }
   }
   return null;
 }
 
-function isBridgeValid(b) {
-  // 关键点：必须至少提供 apiGet 或 apiPost，仅有 ready() 不算有效的 bridge。
+function isBridgeStrictValid(b) {
   if (!b || typeof b !== "object") return false;
   return typeof b.apiGet === "function" && typeof b.apiPost === "function";
 }
 
-_bridge = findBridge();
+function isBridgeLooseValid(b) {
+  if (!b || typeof b !== "object") return false;
+  return typeof b.apiGet === "function" || typeof b.apiPost === "function";
+}
+
+// 先严格找
+_bridge = findBridge("strict");
+
+if (!_bridge) {
+  // 宽松找
+  _bridge = findBridge("loose");
+}
 
 if (_bridge) {
-  // 用原生 bridge：如果它没 ready 方法，补一个 noop
+  // 补齐缺失
   if (typeof _bridge.ready !== "function") _bridge.ready = () => Promise.resolve();
+  if (typeof _bridge.apiGet !== "function") {
+    // loose 模式下可能只有 apiPost，兜底给 apiGet（一般不会走到）
+    _bridge.apiGet = () => Promise.reject(new Error("bridge 不支持 apiGet，已切直连"));
+  }
+  if (typeof _bridge.apiPost !== "function") {
+    _bridge.apiPost = () => Promise.reject(new Error("bridge 不支持 apiPost，已切直连"));
+  }
   _fallbackFetch = false;
 } else {
   // 兜底：直连 fetch 模式
@@ -66,46 +125,122 @@ if (_bridge) {
 
 const bridge = _bridge;
 
+// ready 之后再做一次探测（某些 AstrBot 版本是 ready() 后才真正注入 apiGet/apiPost）
+let _bridgeReady = false;
+async function ensureBridgeReady() {
+  if (_bridgeReady) return;
+  try {
+    if (typeof bridge.ready === "function") {
+      await bridge.ready();
+    }
+  } catch (e) {
+    console.warn("bridge.ready 异常，继续", e);
+  }
+  // ready 后宽松再探测一次
+  const postReady = findBridge("loose");
+  if (postReady && !_fallbackFetch) {
+    // 补充缺失方法（保持原 bridge 不变）
+    if (typeof bridge.apiGet !== "function" && typeof postReady.apiGet === "function") bridge.apiGet = postReady.apiGet.bind(postReady);
+    if (typeof bridge.apiPost !== "function" && typeof postReady.apiPost === "function") bridge.apiPost = postReady.apiPost.bind(postReady);
+  }
+  // 如果当前还是 fallback 模式，ready 后严格找一次；找到就切
+  if (_fallbackFetch) {
+    const strictPost = findBridge("strict");
+    if (strictPost) {
+      console.info("[impression] ready 后拿到原生 bridge，从直连模式切回 bridge 模式");
+      _bridge.apiGet = (p, q) => strictPost.apiGet(p, q);
+      _bridge.apiPost = (p, b) => strictPost.apiPost(p, b);
+      if (typeof strictPost.ready === "function") { try { await strictPost.ready(); } catch(_) {} }
+      _fallbackFetch = false;
+    } else {
+      const loosePost = findBridge("loose");
+      if (loosePost) {
+        console.info("[impression] ready 后拿到（宽松）bridge，尝试替换");
+        if (typeof loosePost.apiGet === "function")  _bridge.apiGet  = (p, q) => loosePost.apiGet(p, q);
+        if (typeof loosePost.apiPost === "function") _bridge.apiPost = (p, b) => loosePost.apiPost(p, b);
+        // 是否彻底退出 fallback？如果两边都有就切；否则保留 fetch 兜底
+        if (typeof loosePost.apiGet === "function" && typeof loosePost.apiPost === "function") {
+          _fallbackFetch = false;
+        }
+      }
+    }
+  }
+  _bridgeReady = true;
+}
+
+// 诊断函数：把 bridge 扫描结果 + 当前 location + pathname 生成一段文字
+function diagBridgeText() {
+  const lines = [];
+  lines.push(`location: ${window.location.href}`);
+  lines.push(`origin: ${window.location.origin}`);
+  lines.push(`pathname: ${window.location.pathname}`);
+  lines.push(`hash: ${window.location.hash || "(none)"}`);
+  lines.push(`protocol: ${window.location.protocol} (mixed=${window.location.protocol === 'https:' ? 'HTTPS/' : 'HTTP/'}${location.port})`);
+  lines.push(`fallback: ${_fallbackFetch ? "YES" : "NO"}`);
+  lines.push(`bridge.fn.apiGet: ${typeof (bridge && bridge.apiGet)}`);
+  lines.push(`bridge.fn.apiPost: ${typeof (bridge && bridge.apiPost)}`);
+  lines.push(`候选对象:`);
+  for (const d of _bridgeDiagnostics) {
+    if (d.error) { lines.push(`  ${d.label}.${d.name}: ERR ${d.error}`); continue; }
+    lines.push(`  ${d.label}.${d.name}: type=${d.type} fns=[${d.fn}] strict=${d.validStrict} loose=${d.validLoose}`);
+  }
+  return lines.join("\n");
+}
+window.__impressionDiag = diagBridgeText;
+
 // ---------------------------------------------------------------------
 // 直连 fetch（多路径候选 + 首次成功后缓存前缀）
 // ---------------------------------------------------------------------
 
+// 把候选前缀分成两类：
+//   A. 绝对（带 origin）——用于完整路径直连
+//   B. 相对（以 "/" 开头）——最关键！用相对路径 fetch 由浏览器根据当前文档自动补 origin，
+//      这在 iframe 下（或 AstrBot 挂在反向代理子路径下）经常是唯一可行的方式
 function candidatePrefixes() {
-  // 注册路径：register_web_api(f"/{PLUGIN_NAME}/xxx") 挂在主站下
-  // 不同部署下 AstrBot 可能挂载在 /、/api、/manage、/admin、/web 等子路径
-  // 下面按优先级给出候选前缀（以 pathname 绝对路径方式）
   const origin = window.location.origin;
-  const candidates = [
-    `${origin}/${PLUGIN_NAME}/`,
-    `${origin}/api/plugin/${PLUGIN_NAME}/`,
-    `${origin}/api/${PLUGIN_NAME}/`,
-    `${origin}/plugin_api/${PLUGIN_NAME}/`,
-    `${origin}/plugins/${PLUGIN_NAME}/`,
-    `${origin}/plugin/${PLUGIN_NAME}/`,
+  const relative = [
+    `/${PLUGIN_NAME}/`,
+    `/api/plugin/${PLUGIN_NAME}/`,
+    `/api/${PLUGIN_NAME}/`,
+    `/plugin_api/${PLUGIN_NAME}/`,
+    `/plugins/${PLUGIN_NAME}/`,
+    `/plugin/${PLUGIN_NAME}/`,
   ];
-  // 再附加与当前 pathname 前缀相关的候选（例如当前在 /dashboard/plugin/xxx → 挂在 /dashboard 下）
-  try {
-    const segs = window.location.pathname.split("/").filter(Boolean);
-    for (let i = 1; i <= Math.min(segs.length, 3); i++) {
-      const pre = "/" + segs.slice(0, i).join("/");
-      candidates.push(`${origin}${pre}/${PLUGIN_NAME}/`);
-      candidates.push(`${origin}${pre}/api/${PLUGIN_NAME}/`);
-      candidates.push(`${origin}${pre}/plugin/${PLUGIN_NAME}/`);
+  // pathname 推导（如 /dashboard/plugin/impression → 前 N 段做前缀）
+  const segs = window.location.pathname.split("/").filter(Boolean);
+  for (let i = 1; i <= Math.min(segs.length, 3); i++) {
+    const pre = "/" + segs.slice(0, i).join("/");
+    relative.push(`${pre}/${PLUGIN_NAME}/`);
+    relative.push(`${pre}/api/${PLUGIN_NAME}/`);
+    relative.push(`${pre}/plugin/${PLUGIN_NAME}/`);
+  }
+  // 再加上当前 pathname 去掉 hash 后末尾的 plugin 页面路径，上溯 1 层作为候选
+  // 例如 /dashboard/plugin/xxx/stats → 上溯得到 /dashboard/plugin/xxx/
+  if (window.location.pathname) {
+    const p = window.location.pathname.replace(/\/+$/, "");
+    const parts = p.split("/").filter(Boolean);
+    for (let k = 1; k <= Math.min(parts.length, 4); k++) {
+      const sub = "/" + parts.slice(0, parts.length - k + 1).join("/") + "/";
+      relative.push(`${sub}${PLUGIN_NAME}/`);
+      relative.push(`${sub}api/${PLUGIN_NAME}/`);
+      relative.push(`${sub}plugin/${PLUGIN_NAME}/`);
     }
-  } catch (_) {}
+  }
   // 去重保序
-  const seen = new Set();
-  const out = [];
-  for (const c of candidates) {
-    if (seen.has(c)) continue;
-    seen.add(c);
-    out.push(c);
+  const seenRel = new Set();
+  const uniqRel = [];
+  for (const r of relative) { if (!seenRel.has(r)) { seenRel.add(r); uniqRel.push(r); } }
+
+  // 先尝试相对路径（最高优先级：正确的同源路径 + 端口 + 协议自动匹配）
+  const out = uniqRel.slice();
+  // 再加上绝对路径（同源情况下与相对等价；跨端口/协议时一定会失败）
+  for (const r of uniqRel) {
+    out.push(origin + r);
   }
   return out;
 }
 
 async function fetchJson(path, method, body, qs) {
-  // 1) 先构造 query string
   const qparts = [];
   if (qs && typeof qs === "object") {
     for (const [k, v] of Object.entries(qs)) {
@@ -126,18 +261,29 @@ async function fetchJson(path, method, body, qs) {
     opts.body = JSON.stringify(body || {});
   }
 
-  // 2) 如果已缓存命中前缀，直接用它；否则依次尝试候选前缀，首个 2xx 命中则缓存
   const prefixes = _fetchBasePrefix ? [_fetchBasePrefix] : candidatePrefixes();
 
   let lastErr = null;
+  let lastStatuses = [];
+  let triedList = [];
   for (const prefix of prefixes) {
-    const url = prefix + subPath.replace(/^\/+/, "");
+    let url;
+    try {
+      url = (prefix.startsWith("http:") || prefix.startsWith("https:") || prefix.startsWith("/"))
+        ? prefix + subPath.replace(/^\/+/, "")
+        : (prefix + subPath.replace(/^\/+/, ""));
+      // 对相对路径交给 fetch 自动解析
+    } catch (e) {
+      lastErr = e;
+      continue;
+    }
+    triedList.push(url);
     try {
       const res = await fetch(url, opts);
       let text = "";
       try { text = await res.text(); } catch (_) {}
+      lastStatuses.push(`${res.status}@${url}`);
       if (res.ok) {
-        // 成功：缓存前缀
         if (!_fetchBasePrefix) _fetchBasePrefix = prefix;
         let data = null;
         try { data = JSON.parse(text); } catch (_) {
@@ -149,18 +295,29 @@ async function fetchJson(path, method, body, qs) {
       }
     } catch (e) {
       lastErr = e;
+      lastStatuses.push(`ERR(${e && e.message ? e.message : String(e)})@${url}`);
     }
   }
 
-  // 3) 全部失败
-  const msg = lastErr
-    ? (lastErr.message || String(lastErr))
-    : "fetch 无可用候选路径";
-  const tried = _fetchBasePrefix
-    ? [_fetchBasePrefix]
-    : prefixes.slice(0, 4);
-  throw new Error(`直连 API 失败：${msg}；已尝试前缀：${tried.join(" | ")}`);
+  // 全部失败：输出完整诊断
+  const msg = lastErr ? (lastErr.message || String(lastErr)) : "fetch 无可用候选路径";
+  const hintLines = [];
+  hintLines.push("完整尝试序列 (" + triedList.length + "):");
+  // Failed to fetch 通常不是路径问题，而是 网络/CORS/混合内容/iframe sandbox
+  const isFailedToFetch = /Failed to fetch/i.test(String(msg)) || /TypeError: Failed to fetch/i.test(String(msg));
+  if (isFailedToFetch) {
+    hintLines.push("⚠️  'Failed to fetch' 常见原因：");
+    hintLines.push("  1) 混合内容：页面为 https，但 fetch 目标为 http（请确认 AstrBot 监听端口是否也走 HTTPS）");
+    hintLines.push("  2) iframe sandbox 限制了 fetch 跨域/同端口（需要原生 bridge）");
+    hintLines.push("  3) AstrBot Web 后端真实端口 ≠ " + (window.location.port || "default") + "（浏览器地址栏可能是代理端口）");
+    hintLines.push("  4) WebSocket/postMessage bridge 未就绪 → 请点页面顶部「🔍 诊断」按钮把结果贴给作者");
+  }
+  hintLines.push("具体每个 URL 的状态（最后 12 条）：");
+  const tail = lastStatuses.slice(-12);
+  for (const s of tail) hintLines.push("  · " + s);
+  throw new Error(`直连 API 失败：${msg}\n${hintLines.join("\n")}`);
 }
+
 
 
 // ---------------------------------------------------------------------
@@ -352,6 +509,13 @@ async function renderAll() {
   const q = searchInput.value.trim();
   const type_ = typeFilter.value;
 
+  // 先等 bridge ready（AstrBot 某些版本 ready() 后才会真正注入 apiGet/apiPost）
+  try {
+    await ensureBridgeReady();
+  } catch (e) {
+    console.warn("ensureBridgeReady 报错，继续", e);
+  }
+
   // 诊断信息（无论成功/失败都要放到摘要里，便于用户定位 Cannot read properties of undefined 原因）
   const diagLines = [];
   diagLines.push(_fallbackFetch
@@ -364,6 +528,10 @@ async function renderAll() {
       diagLines.push('<span style="color:#b45309">前缀：尚未探测成功，按候选列表依次尝试</span>');
     }
   }
+  // 诊断按钮（点击后弹窗展示 bridge 扫描结果 + 每个前缀的探测结果）
+  diagLines.push(
+    `<button id="btn-diag-01" class="btn mini" type="button" style="vertical-align:middle;margin-left:6px;">🔍 诊断</button>`
+  );
 
   try {
     const [status, list] = await Promise.all([loadStatus(), loadList({ q, type_ })]);
@@ -378,7 +546,7 @@ async function renderAll() {
         `插件：<b>${status.enable ? "启用中" : "已停用"}</b> · ` +
         `共 <b>${total}</b> 条印象（群聊 <b>${groups}</b> / 私聊 <b>${privates}</b>）· ` +
         `注入方式：<b>${escapeHtml(status.inject_mode)}</b> · ` +
-        `生成 Provider：<b>${escapeHtml(status.impression_provider_id)}</b> · ` +
+        `生成 Provider：<b>${escapeHtml(status.summary_provider_id)}</b> · ` +
         `决定 Provider：<b>${escapeHtml(status.decide_provider_id)}</b> · ` +
         `待处理任务：<b>${status.pending_tasks || 0}</b>` +
         "</div>";
@@ -403,7 +571,115 @@ async function renderAll() {
       "</div>";
     toast("加载失败：" + (e && e.message ? e.message : String(e)), "error");
   }
+  // 给诊断按钮绑定事件（innerHTML 会重建元素，所以每次 render 后都绑定）
+  setTimeout(bindDiag, 0);
 }
+
+async function bindDiag() {
+  const b = document.getElementById("btn-diag-01");
+  if (!b) return;
+  b.onclick = runDiagnostics;
+}
+
+async function runDiagnostics() {
+  // 1) 输出 bridge 扫描
+  const parts = [];
+  parts.push("===== Bridge / Window 诊断 =====\n");
+  try { parts.push(diagBridgeText()); } catch (e) { parts.push("ERR: " + String(e)); }
+  parts.push("\n===== 候选前缀数目 =====\n");
+  const candidates = candidatePrefixes();
+  parts.push("共 " + candidates.length + " 个候选前缀（先相对后绝对）\n");
+  parts.push("前 8 个：" + candidates.slice(0, 8).join("\n   ") + "\n");
+  parts.push("\n===== 逐个探测 status API（最多前 16 条，并发 4） =====\n");
+  // 并发探测，把每个前缀拼 status 试一下
+  const probes = [];
+  const toTry = candidates.slice(0, 16);
+  const chunk = 4;
+  for (let i = 0; i < toTry.length; i += chunk) {
+    const sub = toTry.slice(i, i + chunk);
+    const proms = sub.map(async (prefix) => {
+      const url = prefix + "status";
+      const t0 = performance.now();
+      try {
+        const res = await fetch(url, { method: "GET", credentials: "same-origin", headers: { Accept: "application/json" } });
+        const dt = Math.round(performance.now() - t0);
+        let text = "";
+        try { text = await res.text(); } catch (_) {}
+        return { prefix, url, ok: res.ok, status: res.status, dt, body: (text || "").slice(0, 120) };
+      } catch (e) {
+        const dt = Math.round(performance.now() - t0);
+        return { prefix, url, ok: false, status: -1, dt, err: e && e.message ? e.message : String(e) };
+      }
+    });
+    const subRes = await Promise.all(proms);
+    probes.push(...subRes);
+  }
+  for (const p of probes) {
+    if (p.ok) {
+      parts.push(`OK  ${p.dt.toString().padStart(5, " ")}ms  HTTP ${p.status}  ${p.url}\n      body: ${p.body || "(empty)"}\n`);
+    } else {
+      if (p.status > 0) parts.push(`    ${p.dt.toString().padStart(5, " ")}ms  HTTP ${p.status}  ${p.url}\n      body: ${p.body || "(empty)"}\n`);
+      else parts.push(`    ${p.dt.toString().padStart(5, " ")}ms  ERR ${p.err || ""}  ${p.url}\n`);
+    }
+  }
+  const firstOk = probes.find(p => p.ok);
+  if (firstOk) {
+    parts.push("\n✅  命中有效前缀: " + firstOk.prefix + "\n");
+  } else {
+    parts.push("\n❌  所有候选都未命中。请把本诊断完整贴给作者。\n");
+  }
+  const text = parts.join("");
+  // 用一个简洁的 modal 展示
+  showDiagModal(text);
+}
+
+function showDiagModal(text) {
+  let el = document.getElementById("diag-modal");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "diag-modal";
+    el.style.cssText = "position:fixed;inset:0;background:rgba(17,24,39,.55);display:flex;align-items:center;justify-content:center;z-index:99999;padding:24px;";
+    el.innerHTML =
+      `<div style="width:min(960px,96vw);max-height:86vh;overflow:auto;background:#fff;border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,.2);padding:18px 20px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+          <div style="font-size:15px;font-weight:600;color:#111827;">交互印象插件诊断结果（请全选复制给作者）</div>
+          <div>
+            <button id="diag-copy" class="btn mini" type="button" style="margin-right:8px;">📋 复制</button>
+            <button id="diag-close" class="btn mini" type="button">关闭</button>
+          </div>
+        </div>
+        <pre id="diag-body" style="margin:0;background:#0b1020;color:#e5e7eb;font-size:12.5px;line-height:1.55;padding:14px 16px;border-radius:8px;white-space:pre-wrap;word-break:break-all;"></pre>
+      </div>`;
+    document.body.appendChild(el);
+    el.addEventListener("click", (e) => { if (e.target === el) el.remove(); });
+    el.querySelector("#diag-close").onclick = () => el.remove();
+    el.querySelector("#diag-copy").onclick = () => {
+      const b = el.querySelector("#diag-body").innerText;
+      try {
+        navigator.clipboard.writeText(b).then(() => toast("已复制到剪贴板", "success"), () => fallbackCopy(b));
+      } catch (_) { fallbackCopy(b); }
+    };
+  }
+  el.querySelector("#diag-body").innerText = text;
+  el.style.display = "flex";
+}
+
+function fallbackCopy(s) {
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = s;
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    document.body.removeChild(ta);
+    toast("已复制（fallback）", "success");
+  } catch (e) {
+    toast("复制失败，请手动复制", "error");
+  }
+}
+
 
 function renderTable(items) {
   if (!items.length) {
