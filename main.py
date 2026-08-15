@@ -992,16 +992,49 @@ class ImpressionPlugin(Star):
     # ------------------------------------------------------------------ Web API 注册
 
     def _register_web_apis(self):
-        """注册插件 Web API，供 pages/stats WebUI 调用。"""
-        base = f"/{PLUGIN_NAME}/page"
+        """注册插件 Web API，供 pages/stats WebUI 调用。
+
+        为兼容 AstrBot 不同版本的路由挂载差异（Bridge 调用路径 / fetch 直连路径），
+        在多套前缀下同时注册相同 handler，让前端无论使用哪种候选前缀都能命中。
+        """
+        bases = [
+            f"/{PLUGIN_NAME}/page",                     # 插件自定义标准路径
+            f"/{PLUGIN_NAME}",                          # 无 /page 后缀（Bridge 短路径）
+            f"/api/plugin/{PLUGIN_NAME}/page",          # AstrBot 常见挂载路径
+            f"/api/plugin/{PLUGIN_NAME}",
+            f"/api/plugin/page/{PLUGIN_NAME}",          # 根据 /api/plugin/page/content/... 反推的真实路径
+            f"/api/plugin/page/{PLUGIN_NAME}/page",
+            f"/api/{PLUGIN_NAME}/page",
+            f"/api/{PLUGIN_NAME}",
+            f"/plugin/{PLUGIN_NAME}/page",
+            f"/plugin/{PLUGIN_NAME}",
+            f"/plugin_api/{PLUGIN_NAME}/page",
+            f"/plugin_api/{PLUGIN_NAME}",
+            f"/plugins/{PLUGIN_NAME}/page",
+            f"/plugins/{PLUGIN_NAME}",
+        ]
         reg = self.context.register_web_api
-        reg(f"{base}/list", self._api_list, ["GET"], "印象列表")
-        reg(f"{base}/detail", self._api_detail, ["GET"], "印象详情")
-        reg(f"{base}/update", self._api_update, ["POST"], "手动更新/设置印象")
-        reg(f"{base}/delete", self._api_delete, ["POST"], "删除印象")
-        reg(f"{base}/refresh", self._api_refresh, ["POST"], "触发刷新印象")
-        reg(f"{base}/save", self._api_save, ["POST"], "保存印象到文件")
-        reg(f"{base}/status", self._api_status, ["GET"], "插件状态")
+        routes = [
+            ("list", self._api_list, ["GET"], "印象列表"),
+            ("detail", self._api_detail, ["GET"], "印象详情"),
+            ("update", self._api_update, ["POST"], "手动更新/设置印象"),
+            ("delete", self._api_delete, ["POST"], "删除印象"),
+            ("refresh", self._api_refresh, ["POST"], "触发刷新印象"),
+            ("save", self._api_save, ["POST"], "保存印象到文件"),
+            ("status", self._api_status, ["GET"], "插件状态"),
+        ]
+        seen = set()
+        for base in bases:
+            for sub, handler, methods, desc in routes:
+                full = f"{base.rstrip('/')}/{sub.lstrip('/')}"
+                if full in seen:
+                    continue
+                seen.add(full)
+                try:
+                    reg(full, handler, methods, desc)
+                except Exception as e:
+                    # 部分 AstrBot 版本会拒绝重复注册，忽略即可
+                    logger.debug(f"[交互印象] 跳过 Web API 路径 {full}: {e}")
 
     # ------------------------------------------------------------------ Web API handlers
 
