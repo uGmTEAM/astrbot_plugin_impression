@@ -18,6 +18,22 @@ let _fetchBasePrefix = null;
 // 诊断：收集在 window 上实际找到的「半成品」bridge（有 ready 无 apiGet）
 let _bridgeDiagnostics = [];
 
+// 从 URL 或父窗口读取 asset_token（AstrBot 页面 API 鉴权用）
+function getAssetToken() {
+  try {
+    const url = new URL(window.location.href);
+    const t = url.searchParams.get("asset_token") || url.searchParams.get("token") || "";
+    if (t) return t;
+  } catch (_) {}
+  try {
+    const raw = window.location.search || "";
+    const m = raw.match(/[?&]asset_token=([^&]+)/);
+    if (m && m[1]) return decodeURIComponent(m[1]);
+  } catch (_) {}
+  return "";
+}
+const _ASSET_TOKEN = getAssetToken();
+
 function scanWindowsForBridges() {
   const bridgeNames = [
     "AstrBotPluginPage",
@@ -148,6 +164,23 @@ async function initBridge() {
 }
 
 // bridge 代理对象：对外接口稳定，内部按 _bridge 实际状态调用，失败时自动降级到直连 fetch
+function _expandBridgePaths(path) {
+  const altPaths = [];
+  const clean = path && path.startsWith("/") ? path.slice(1) : (path || "");
+  if (clean) {
+    altPaths.push(clean);                 // list
+    altPaths.push("/" + clean);           // /list
+    altPaths.push(`page/${clean}`);       // page/list
+    altPaths.push(`/page/${clean}`);      // /page/list
+    altPaths.push(`${PLUGIN_NAME}/page/${clean}`);
+    altPaths.push(`/${PLUGIN_NAME}/page/${clean}`);
+    altPaths.push(`api/plugin/${PLUGIN_NAME}/page/${clean}`);
+    altPaths.push(`/api/plugin/${PLUGIN_NAME}/page/${clean}`);
+  }
+  const out = [];
+  for (const p of altPaths) if (!out.includes(p)) out.push(p);
+  return out;
+}
 const bridge = {
   ready: async () => {
     if (_bridge && typeof _bridge.ready === "function") {
@@ -155,26 +188,46 @@ const bridge = {
     }
   },
   apiGet: async (path, params) => {
+    if (_fallbackFetch || !_bridge || typeof _bridge.apiGet !== "function") {
+      if (!_fallbackFetch) _applyFallbackFetch();
+      return _bridge.apiGet(path, params);
+    }
+    const candidates = _expandBridgePaths(path);
+    let firstErr = null;
+    for (const p of candidates) {
+      try {
+        return await _bridge.apiGet(p, params);
+      } catch (e) {
+        if (!firstErr) firstErr = e;
+      }
+    }
+    // 全部 bridge 候选都失败：降级到直连 fetch
+    _applyFallbackFetch();
     try {
       return await _bridge.apiGet(path, params);
-    } catch (e) {
-      // bridge 调用失败，降级到直连 fetch
-      if (!_fallbackFetch) {
-        _applyFallbackFetch();
-        return await _bridge.apiGet(path, params);
-      }
-      throw e;
+    } catch (_) {
+      throw firstErr;
     }
   },
   apiPost: async (path, body) => {
+    if (_fallbackFetch || !_bridge || typeof _bridge.apiPost !== "function") {
+      if (!_fallbackFetch) _applyFallbackFetch();
+      return _bridge.apiPost(path, body);
+    }
+    const candidates = _expandBridgePaths(path);
+    let firstErr = null;
+    for (const p of candidates) {
+      try {
+        return await _bridge.apiPost(p, body);
+      } catch (e) {
+        if (!firstErr) firstErr = e;
+      }
+    }
+    _applyFallbackFetch();
     try {
       return await _bridge.apiPost(path, body);
-    } catch (e) {
-      if (!_fallbackFetch) {
-        _applyFallbackFetch();
-        return await _bridge.apiPost(path, body);
-      }
-      throw e;
+    } catch (_) {
+      throw firstErr;
     }
   },
 };
@@ -230,14 +283,47 @@ window.__impressionDiag = diagBridgeText;
 //      这在 iframe 下（或 AstrBot 挂在反向代理子路径下）经常是唯一可行的方式
 function candidatePrefixes() {
   const origin = window.location.origin;
-  // 最高优先级：带 /page 后缀的路径（AstrBot 插件页面桥接标准）
+  // 最高优先级：基于当前 pathname 精准推导（AstrBot 页面资源在 /api/plugin/page/content/{插件名}/{页面名}/ 下）
+  // 对应插件 API 通常在 /api/plugin/page/{插件名}/ 下
   const relative = [
+    `/api/plugin/page/${PLUGIN_NAME}/`,
+    `/api/plugin/page/${PLUGIN_NAME}/page/`,
     `/${PLUGIN_NAME}/page/`,
     `/api/plugin/${PLUGIN_NAME}/page/`,
     `/api/${PLUGIN_NAME}/page/`,
     `/plugin_api/${PLUGIN_NAME}/page/`,
     `/plugins/${PLUGIN_NAME}/page/`,
     `/plugin/${PLUGIN_NAME}/page/`,
+    // 精确 pathname 推导：把 content/{page_name} 段去掉
+  ];
+  // 从当前 pathname：/api/plugin/page/content/{PLUGIN_NAME}/stats/ 推导
+  // 尝试把末尾的 "content/{page_name}/" 替换为 "{PLUGIN_NAME}/"
+  try {
+    const pn = window.location.pathname || "";
+    if (pn) {
+      const replaced = pn
+        .replace(/\/content\/[^\/]+\/?$/, `/${PLUGIN_NAME}/`)
+        .replace(/\/content\/?$/, `/${PLUGIN_NAME}/`);
+      if (replaced && replaced !== pn) {
+        relative.push(replaced.endsWith("/") ? replaced : replaced + "/");
+      }
+      // 另外去掉 "content/" 部分：/api/plugin/page/content/x/y → /api/plugin/page/x/
+      const noContent = pn.replace(/\/content\//, "/");
+      if (noContent !== pn) {
+        // 去掉末尾 page name 段
+        const parts = noContent.split("/").filter(Boolean);
+        while (parts.length) {
+          const cand = "/" + parts.join("/") + "/";
+          relative.push(cand);
+          relative.push(cand + "page/");
+          if (parts[parts.length - 1] === PLUGIN_NAME) break;
+          parts.pop();
+        }
+      }
+    }
+  } catch (_) {}
+  // 再追加常规候选
+  const extras = [
     `/${PLUGIN_NAME}/`,
     `/api/plugin/${PLUGIN_NAME}/`,
     `/api/${PLUGIN_NAME}/`,
@@ -245,6 +331,7 @@ function candidatePrefixes() {
     `/plugins/${PLUGIN_NAME}/`,
     `/plugin/${PLUGIN_NAME}/`,
   ];
+  for (const e of extras) if (!relative.includes(e)) relative.push(e);
   // pathname 推导（如 /dashboard/plugin/impression → 前 N 段做前缀）
   const segs = window.location.pathname.split("/").filter(Boolean);
   for (let i = 1; i <= Math.min(segs.length, 3); i++) {
@@ -293,12 +380,20 @@ async function fetchJson(path, method, body, qs) {
       qparts.push(encodeURIComponent(k) + "=" + encodeURIComponent(String(v)));
     }
   }
+  // 自动附加 asset_token（AstrBot 页面访问鉴权）
+  if (_ASSET_TOKEN) {
+    let already = false;
+    for (const kv of qparts) if (kv.startsWith("asset_token=") || kv.startsWith("token=")) { already = true; break; }
+    if (!already) qparts.push("asset_token=" + encodeURIComponent(_ASSET_TOKEN));
+  }
   const qsStr = qparts.length ? "?" + qparts.join("&") : "";
   const subPath = `${path}${qsStr}`;
 
   const opts = {
     method: method || "GET",
-    credentials: "same-origin",
+    // 注意：iframe origin=null 场景下 credentials: 'same-origin' 会导致请求不发 cookies，
+    // 但我们主要靠 asset_token 参数鉴权，所以改成 omit 更稳，避免预检
+    credentials: "omit",
     headers: { Accept: "application/json" },
   };
   if (method !== "GET" && method !== "HEAD") {
@@ -643,10 +738,13 @@ async function runDiagnostics() {
   for (let i = 0; i < toTry.length; i += chunk) {
     const sub = toTry.slice(i, i + chunk);
     const proms = sub.map(async (prefix) => {
-      const url = prefix + "status";
+      let url = prefix + "status";
+      if (_ASSET_TOKEN) {
+        url += (url.includes("?") ? "&" : "?") + "asset_token=" + encodeURIComponent(_ASSET_TOKEN);
+      }
       const t0 = performance.now();
       try {
-        const res = await fetch(url, { method: "GET", credentials: "same-origin", headers: { Accept: "application/json" } });
+        const res = await fetch(url, { method: "GET", credentials: "omit", headers: { Accept: "application/json" } });
         const dt = Math.round(performance.now() - t0);
         let text = "";
         try { text = await res.text(); } catch (_) {}
